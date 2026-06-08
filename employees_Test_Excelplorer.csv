@@ -1,0 +1,3 @@
+id,name,department,salary,hire_date,is_active
+104,Diana Prince,Engineering,115000.00,2019-11-12,True
+106,Fiona Gallagher,HR,54000.00,2020-08-20,True

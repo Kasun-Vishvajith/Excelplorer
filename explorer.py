@@ -12,6 +12,8 @@ from rich.text import Text
 from rich import box
 from rich.align import Align
 import questionary
+import sys
+import msvcrt
 
 console = Console()
 
@@ -20,8 +22,20 @@ STYLE_CYAN = questionary.Style([
     ('question', 'bold'),
     ('selected', 'fg:#00ffff bold'),
     ('pointer', 'fg:#00ffff bold'),
-    ('highlighted', 'fg:#00ffff bold'),
+    ('highlighted', 'fg:#000000 bg:#00ffff bold'),
     ('answer', 'fg:#00ffff bold'),
+    # Custom colors for structured selections
+    ('cyan', 'fg:#00ffff'),
+    ('green', 'fg:#00ff00'),
+    ('yellow', 'fg:#ffff00'),
+    ('red', 'fg:#ff5555 bold'),
+    ('dim', 'fg:#7f8c8d'),
+    # Override styles when the item is highlighted/hovered
+    ('highlighted.cyan', 'fg:#000000 bg:#00ffff bold'),
+    ('highlighted.green', 'fg:#000000 bg:#00ffff bold'),
+    ('highlighted.yellow', 'fg:#000000 bg:#00ffff bold'),
+    ('highlighted.red', 'fg:#000000 bg:#00ffff bold'),
+    ('highlighted.dim', 'fg:#000000 bg:#00ffff bold'),
 ])
 
 # Common date formats to check
@@ -31,6 +45,65 @@ DATE_PATTERNS = [
     re.compile(r'^\d{2}-\d{2}-\d{4}$'),          # MM-DD-YYYY or DD-MM-YYYY
     re.compile(r'^\d{4}/\d{2}/\d{2}$'),          # YYYY/MM/DD
 ]
+
+def prompt_horizontal_confirm(question_text, default=True):
+    """
+    Prompts the user with a horizontal Yes/No selector inline.
+    Left/Right arrow keys toggle, Enter confirms.
+    """
+    selected = default
+    
+    # Hide terminal cursor
+    sys.stdout.write("\033[?25l")
+    sys.stdout.flush()
+    
+    try:
+        while True:
+            # Format the options based on current selection
+            if selected:
+                yes_opt = "[bold black bg:cyan] Yes [/]"
+                no_opt = "[dim] No [/]"
+            else:
+                yes_opt = "[dim] Yes [/]"
+                no_opt = "[bold black bg:cyan] No [/]"
+                
+            # Clear line and print inline
+            sys.stdout.write("\r\033[K")
+            sys.stdout.flush()
+            console.print(f"[bold cyan]?[/bold cyan] [bold]{question_text}[/bold]  {yes_opt}  {no_opt}", end="", flush=True)
+            
+            # Read key press
+            ch = msvcrt.getch()
+            
+            if ch == b'\r' or ch == b'\n':
+                # Enter confirmed
+                break
+            elif ch == b'\xe0' or ch == b'\x00':
+                # Special key (arrow keys)
+                sub_ch = msvcrt.getch()
+                if sub_ch == b'K': # Left arrow
+                    selected = True
+                elif sub_ch == b'M': # Right arrow
+                    selected = False
+            elif ch.lower() == b'y':
+                selected = True
+            elif ch.lower() == b'n':
+                selected = False
+            elif ch == b'\x03': # Ctrl+C
+                raise KeyboardInterrupt
+                
+        # Print final state with normal colors and newline
+        sys.stdout.write("\r\033[K")
+        sys.stdout.flush()
+        ans_str = "[cyan]Yes[/cyan]" if selected else "[cyan]No[/cyan]"
+        console.print(f"[bold cyan]?[/bold cyan] [bold]{question_text}[/bold] {ans_str}")
+        
+    finally:
+        # Restore terminal cursor
+        sys.stdout.write("\033[?25h")
+        sys.stdout.flush()
+        
+    return selected
 
 def clean_path(path_str):
     """Cleans paths copied or drag-and-dropped into the terminal."""
@@ -117,12 +190,18 @@ def get_csv_files():
 def print_header():
     """Prints the application header."""
     console.clear()
-    title = "[bold cyan]ExCSV[/bold cyan]\n[dim white]Sleek CSV Diagnostics & Analysis[/dim white]"
+    title = (
+        "[bold rgb(0,255,255)]E X C E L P L O R E R[/bold rgb(0,255,255)]\n"
+        "[dim white]Sleek CSV Diagnostics & Analysis[/dim white]\n\n"
+        "[dim]2nd extension of [bold]ExCSV[/bold] by:[/dim]\n"
+        "[bold rgb(0,190,255)]Kasun-Vishvajith[/bold rgb(0,190,255)] ([link=https://github.com/Kasun-Vishvajith]github.com/Kasun-Vishvajith[/link])\n"
+        "[bold rgb(0,190,255)]Dilara_Dasanayaka[/bold rgb(0,190,255)] ([link=https://github.com/Dilara-Dasanayaka]github.com/Dilara-Dasanayaka[/link])"
+    )
     console.print(Align.center(Panel(
         title,
         border_style="cyan",
         padding=(1, 4),
-        box=box.ROUNDED,
+        box=box.DOUBLE,
         expand=False
     )))
 
@@ -390,29 +469,53 @@ def select_and_clean_y_variable(filepath, stats):
     console.print()
     
     # 1. Build selection choices from columns
+    if not stats.get('columns'):
+        console.print("[bold red]Error:[/bold red] No columns found in the dataset to select.")
+        return
+
+    max_name_len = max(len(col['name']) for col in stats['columns'])
+    
     choices = []
     for col in stats['columns']:
-        choices.append(f"#{col['index']}: {col['name']} ({col['type']}) - {col['missing_count']} missing")
-    choices.append("[Cancel]")
-    choice = questionary.select(
+        idx = col['index']
+        name = col['name']
+        missing = col['missing_count']
+        pct = col['missing_pct']
+        
+        if pct == 0.0:
+            missing_str = "Clean (no missing values)"
+            status_class = "class:green"
+        elif pct <= 10.0:
+            missing_str = f"Needs cleanup ({missing} missing - rows will be deleted)"
+            status_class = "class:yellow"
+        else:
+            missing_str = f"Needs cleanup ({missing} missing - rows will be deleted)"
+            status_class = "class:red"
+            
+        choice_title = [
+            ("class:dim", f"#{idx:<2} | "),
+            ("class:cyan", f"{name:<{max_name_len}}"),
+            ("class:dim", " | "),
+            (status_class, missing_str)
+        ]
+        choices.append({
+            "name": choice_title,
+            "value": col
+        })
+        
+    choices.append({
+        "name": [("class:red", "[Cancel]")],
+        "value": None
+    })
+    
+    selected_col = questionary.select(
         "Select the Y variable (dependent variable) using up/down arrows:",
         choices=choices,
         style=STYLE_CYAN
     ).ask()
     
-    if not choice or choice == "[Cancel]":
+    if selected_col is None:
         console.print("[yellow]Y variable selection cancelled.[/yellow]")
-        return
-        
-    # Find matching column stats
-    selected_col = None
-    for col in stats['columns']:
-        if choice.startswith(f"#{col['index']}: "):
-            selected_col = col
-            break
-            
-    if not selected_col:
-        console.print("[red]Invalid selection.[/red]")
         return
         
     y_name = selected_col['name']
@@ -420,10 +523,9 @@ def select_and_clean_y_variable(filepath, stats):
     missing_cnt = selected_col['missing_count']
     delete_missing = False
     if missing_cnt > 0:
-        delete_confirm = questionary.confirm(
-            f"Y variable '{y_name}' has {missing_cnt} missing values. Is it okay to delete these rows?",
-            style=STYLE_CYAN
-        ).ask()
+        delete_confirm = prompt_horizontal_confirm(
+            f"Y variable '{y_name}' has {missing_cnt} missing values. Is it okay to delete these rows?"
+        )
         if delete_confirm:
             delete_missing = True
         else:
@@ -431,11 +533,11 @@ def select_and_clean_y_variable(filepath, stats):
     else:
         console.print(f"[green]Y variable '{y_name}' has no missing values.[/green]")
         
-    # 2. Save copy of the CSV to exact same location with {name}_ExCSV.csv
+    # 2. Save copy of the CSV to exact same location with {name}_Excelplorer.csv
     dir_name = os.path.dirname(filepath)
     base_name = os.path.basename(filepath)
     name_part, ext = os.path.splitext(base_name)
-    new_filename = f"{name_part}_ExCSV.csv"
+    new_filename = f"{name_part}_Excelplorer.csv"
     new_filepath = os.path.join(dir_name, new_filename) if dir_name else new_filename
     
     encoding = stats['encoding']
@@ -487,10 +589,9 @@ def select_and_clean_y_variable(filepath, stats):
         
         # 3. Train/Test split option
         console.print()
-        split_confirm = questionary.confirm(
-            "Would you like to split the cleaned dataset into Train and Test sets?",
-            style=STYLE_CYAN
-        ).ask()
+        split_confirm = prompt_horizontal_confirm(
+            "Would you like to split the cleaned dataset into Train and Test sets?"
+        )
         
         if split_confirm:
             # Proportion selection (5 intervals)
@@ -543,8 +644,8 @@ def select_and_clean_y_variable(filepath, stats):
                 test_rows = [rows_to_write[i] for i in range(num_rows) if i in test_indices]
                 train_rows = [rows_to_write[i] for i in range(num_rows) if i not in test_indices]
                 
-                test_filename = f"{name_part}_Test_ExCSV.csv"
-                train_filename = f"{name_part}_Train_ExCSV.csv"
+                test_filename = f"{name_part}_Test_Excelplorer.csv"
+                train_filename = f"{name_part}_Train_Excelplorer.csv"
                 test_filepath = os.path.join(dir_name, test_filename) if dir_name else test_filename
                 train_filepath = os.path.join(dir_name, train_filename) if dir_name else train_filename
                 
@@ -616,7 +717,7 @@ def main():
         select_and_clean_y_variable(filepath, stats)
         
         # Offer option to restart or quit
-        again = questionary.confirm("Would you like to explore another CSV file?", style=STYLE_CYAN).ask()
+        again = prompt_horizontal_confirm("Would you like to explore another CSV file?")
         if not again:
             console.print("[yellow]Goodbye![/yellow]")
             break
